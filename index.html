@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Простой мессенджер на GitHub</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: Arial, sans-serif; background: #f0f2f5; height: 100vh; display: flex; justify-content: center; align-items: center; }
+        #app { width: 900px; height: 600px; background: white; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); display: flex; flex-direction: column; overflow: hidden; }
+        /* Логин */
+        #login-view { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; }
+        #login-view h2 { margin-bottom: 20px; color: #1a73e8; }
+        #login-view input { width: 250px; padding: 10px; margin: 5px 0; border: 1px solid #ddd; border-radius: 4px; }
+        #login-view button { width: 250px; padding: 10px; margin: 5px 0; background: #1a73e8; color: white; border: none; border-radius: 4px; cursor: pointer; }
+        #login-view button:hover { background: #1558b0; }
+        #login-error { color: red; margin-top: 10px; }
+        /* Основное приложение */
+        #app-view { display: flex; flex-direction: column; height: 100%; display: none; }
+        header { background: #1a73e8; color: white; padding: 10px; display: flex; justify-content: space-between; align-items: center; }
+        #user-info { display: flex; gap: 15px; align-items: center; }
+        #user-id { background: rgba(255,255,255,0.2); padding: 4px 8px; border-radius: 4px; font-size: 0.9em; cursor: pointer; }
+        #logout-btn { background: transparent; border: 1px solid white; color: white; padding: 4px 12px; border-radius: 4px; cursor: pointer; }
+        #main { display: flex; flex: 1; overflow: hidden; }
+        /* Список контактов */
+        #contacts-panel { width: 250px; background: #f8f9fa; border-right: 1px solid #ddd; display: flex; flex-direction: column; }
+        #contacts-header { padding: 10px; background: #e9ecef; display: flex; justify-content: space-between; align-items: center; }
+        #add-contact { background: #1a73e8; color: white; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer; }
+        #contacts-list { flex: 1; overflow-y: auto; list-style: none; }
+        .contact-item { padding: 10px; border-bottom: 1px solid #eee; cursor: pointer; transition: background 0.2s; }
+        .contact-item:hover { background: #e9ecef; }
+        .contact-item.selected { background: #d2e3fc; }
+        .contact-nick { font-weight: bold; }
+        .contact-last { font-size: 0.8em; color: #666; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        /* Чат */
+        #chat-panel { flex: 1; display: flex; flex-direction: column; }
+        #chat-header { padding: 10px; background: #f8f9fa; border-bottom: 1px solid #ddd; font-weight: bold; }
+        #messages-area { flex: 1; padding: 10px; overflow-y: auto; display: flex; flex-direction: column; }
+        .message { max-width: 70%; margin-bottom: 10px; padding: 8px 12px; border-radius: 18px; word-wrap: break-word; }
+        .message.in { align-self: flex-start; background: #e9ecef; }
+        .message.out { align-self: flex-end; background: #1a73e8; color: white; }
+        .message small { display: block; font-size: 0.7em; opacity: 0.7; margin-top: 4px; }
+        #message-form { display: flex; padding: 10px; border-top: 1px solid #ddd; }
+        #message-input { flex: 1; padding: 10px; border: 1px solid #ddd; border-radius: 20px; outline: none; }
+        #send-btn { background: #1a73e8; color: white; border: none; width: 40px; height: 40px; border-radius: 50%; margin-left: 10px; cursor: pointer; font-size: 1.2em; }
+        #send-btn:disabled { background: #ccc; cursor: not-allowed; }
+    </style>
+    <!-- MQTT.js -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+</head>
+<body>
+    <div id="app">
+        <!-- Экран входа -->
+        <div id="login-view">
+            <h2>Мессенджер</h2>
+            <input type="text" id="login-nick" placeholder="Никнейм" autocomplete="off">
+            <input type="password" id="login-password" placeholder="Пароль">
+            <button id="login-btn">Вход</button>
+            <button id="register-btn">Регистрация</button>
+            <div id="login-error"></div>
+        </div>
+
+        <!-- Основное приложение -->
+        <div id="app-view">
+            <header>
+                <div id="user-info">
+                    <span id="user-nick"></span>
+                    <span id="user-id" title="Нажмите, чтобы скопировать ID"></span>
+                </div>
+                <button id="logout-btn">Выйти</button>
+            </header>
+            <div id="main">
+                <!-- Панель контактов -->
+                <div id="contacts-panel">
+                    <div id="contacts-header">
+                        <span>Контакты</span>
+                        <button id="add-contact">+</button>
+                    </div>
+                    <ul id="contacts-list"></ul>
+                </div>
+                <!-- Панель чата -->
+                <div id="chat-panel">
+                    <div id="chat-header">Выберите контакт</div>
+                    <div id="messages-area"></div>
+                    <form id="message-form">
+                        <input type="text" id="message-input" placeholder="Сообщение" autocomplete="off" disabled>
+                        <button type="submit" id="send-btn" disabled>➤</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        (function() {
+            // Конфигурация MQTT
+            const MQTT_BROKER = 'wss://broker.emqx.io:8084/mqtt';
+            
+            // Состояние приложения
+            let currentUser = null;            // { nick, password, id, contacts, messages }
+            let mqttClient = null;
+            let currentContactId = null;       // ID выбранного контакта
+
+            // Элементы DOM
+            const loginView = document.getElementById('login-view');
+            const appView = document.getElementById('app-view');
+            const loginNick = document.getElementById('login-nick');
+            const loginPassword = document.getElementById('login-password');
+            const loginError = document.getElementById('login-error');
+            const loginBtn = document.getElementById('login-btn');
+            const registerBtn = document.getElementById('register-btn');
+            const logoutBtn = document.getElementById('logout-btn');
+            const userNickSpan = document.getElementById('user-nick');
+            const userIdSpan = document.getElementById('user-id');
+            const contactsList = document.getElementById('contacts-list');
+            const chatHeader = document.getElementById('chat-header');
+            const messagesArea = document.getElementById('messages-area');
+            const messageForm = document.getElementById('message-form');
+            const messageInput = document.getElementById('message-input');
+            const sendBtn = document.getElementById('send-btn');
+            const addContactBtn = document.getElementById('add-contact');
+
+            // --- Вспомогательные функции ---
+            function generateId() {
+                return crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
+            }
+
+            // Сохранить данные пользователя в localStorage
+            function saveUserData(user) {
+                const key = 'messenger_user_' + user.nick;
+                localStorage.setItem(key, JSON.stringify(user));
+            }
+
+            // Загрузить данные пользователя по нику
+            function loadUserData(nick) {
+                const key = 'messenger_user_' + nick;
+                const data = localStorage.getItem(key);
+                return data ? JSON.parse(data) : null;
+            }
+
+            // Удалить данные пользователя (при выходе не нужно, оставляем)
+            
+            // --- MQTT ---
+            function connectMQTT() {
+                if (!currentUser) return;
+                console.log('Подключение к MQTT...');
+                mqttClient = mqtt.connect(MQTT_BROKER);
+
+                mqttClient.on('connect', () => {
+                    console.log('MQTT подключен');
+                    const topic = 'chat/' + currentUser.id;
+                    mqttClient.subscribe(topic, (err) => {
+                        if (err) console.error('Ошибка подписки:', err);
+                        else console.log('Подписан на', topic);
+                    });
+                });
+
+                mqttClient.on('message', (topic, payload) => {
+                    try {
+                        const msg = JSON.parse(payload.toString());
+                        handleIncomingMessage(msg);
+                    } catch (e) {
+                        console.error('Ошибка обработки сообщения:', e);
+                    }
+                });
+
+                mqttClient.on('error', (err) => {
+                    console.error('MQTT ошибка:', err);
+                    alert('Ошибка подключения к MQTT-брокеру. Проверьте интернет.');
+                });
+            }
+
+            function disconnectMQTT() {
+                if (mqttClient) {
+                    mqttClient.end();
+                    mqttClient = null;
+                }
+            }
+
+            // Отправка сообщения
+            function sendMessageTo(contactId, text) {
+                if (!mqttClient || !currentUser) return;
+                const msg = {
+                    from: currentUser.id,
+                    fromNick: currentUser.nick,
+                    text: text,
+                    timestamp: Date.now()
+                };
+                const topic = 'chat/' + contactId;
+                mqttClient.publish(topic, JSON.stringify(msg), { qos: 0 }, (err) => {
+                    if (err) console.error('Ошибка публикации:', err);
+                });
+                // Сохраняем в локальную историю
+                saveMessage(contactId, msg, true);
+            }
+
+            // Обработка входящего сообщения
+            function handleIncomingMessage(msg) {
+                if (!currentUser) return;
+                // Игнорируем свои же сообщения (на случай если подписка дублируется)
+                if (msg.from === currentUser.id) return;
+
+                const contactId = msg.from;
+                // Сохраняем сообщение
+                saveMessage(contactId, msg, false);
+                
+                // Если контакт ещё не в списке, добавляем
+                if (!currentUser.contacts[contactId]) {
+                    currentUser.contacts[contactId] = {
+                        nick: msg.fromNick || contactId,
+                        lastMessageTime: msg.timestamp
+                    };
+                    saveUserData(currentUser);
+                    renderContacts();
+                }
+
+                // Если открыт чат с этим контактом, отображаем сообщение
+                if (currentContactId === contactId) {
+                    renderMessages(contactId);
+                }
+            }
+
+            // Сохранить сообщение в историю
+            function saveMessage(contactId, msg, isOutgoing) {
+                if (!currentUser.messages[contactId]) {
+                    currentUser.messages[contactId] = [];
+                }
+                const message = {
+                    text: msg.text,
+                    from: isOutgoing ? currentUser.id : msg.from,
+                    to: isOutgoing ? contactId : currentUser.id,
+                    timestamp: msg.timestamp || Date.now()
+                };
+                currentUser.messages[contactId].push(message);
+                // Обновляем время последнего сообщения в контакте
+                if (currentUser.contacts[contactId]) {
+                    currentUser.contacts[contactId].lastMessageTime = message.timestamp;
+                }
+                saveUserData(currentUser);
+            }
+
+            // --- Рендеринг ---
+            function renderContacts() {
+                if (!currentUser) return;
+                const contacts = currentUser.contacts;
+                const sorted = Object.keys(contacts).sort((a, b) => {
+                    const timeA = contacts[a].lastMessageTime || 0;
+                    const timeB = contacts[b].lastMessageTime || 0;
+                    return timeB - timeA; // сначала новые
+                });
+
+                contactsList.innerHTML = '';
+                for (let id of sorted) {
+                    const contact = contacts[id];
+                    const li = document.createElement('li');
+                    li.className = 'contact-item' + (id === currentContactId ? ' selected' : '');
+                    li.dataset.id = id;
+                    li.innerHTML = `
+                        <div class="contact-nick">${escapeHtml(contact.nick) || id}</div>
+                        <div class="contact-last">${contact.lastMessageTime ? new Date(contact.lastMessageTime).toLocaleTimeString() : ''}</div>
+                    `;
+                    li.addEventListener('click', () => selectContact(id));
+                    contactsList.appendChild(li);
+                }
+            }
+
+            function renderMessages(contactId) {
+                messagesArea.innerHTML = '';
+                if (!currentUser || !contactId || !currentUser.messages[contactId]) return;
+
+                const messages = currentUser.messages[contactId];
+                for (let msg of messages) {
+                    const div = document.createElement('div');
+                    div.className = 'message ' + (msg.from === currentUser.id ? 'out' : 'in');
+                    div.innerHTML = `
+                        ${escapeHtml(msg.text)}
+                        <small>${new Date(msg.timestamp).toLocaleTimeString()}</small>
+                    `;
+                    messagesArea.appendChild(div);
+                }
+                messagesArea.scrollTop = messagesArea.scrollHeight;
+            }
+
+            // Выбор контакта
+            function selectContact(contactId) {
+                currentContactId = contactId;
+                renderContacts(); // обновить выделение
+                const contact = currentUser.contacts[contactId];
+                chatHeader.innerText = contact ? (contact.nick || contactId) : 'Чат';
+                renderMessages(contactId);
+                messageInput.disabled = false;
+                sendBtn.disabled = false;
+                messageInput.focus();
+            }
+
+            // --- Действия ---
+            function login(nick, password) {
+                const user = loadUserData(nick);
+                if (user && user.password === password) {
+                    currentUser = user;
+                    startSession();
+                } else {
+                    loginError.innerText = 'Неверный ник или пароль';
+                }
+            }
+
+            function register(nick, password) {
+                if (!nick || !password) {
+                    loginError.innerText = 'Заполните все поля';
+                    return;
+                }
+                const existing = loadUserData(nick);
+                if (existing) {
+                    loginError.innerText = 'Ник уже занят (на этом устройстве)';
+                    return;
+                }
+                const newUser = {
+                    nick: nick,
+                    password: password,
+                    id: generateId(),
+                    contacts: {},
+                    messages: {}
+                };
+                saveUserData(newUser);
+                currentUser = newUser;
+                startSession();
+            }
+
+            function startSession() {
+                // Скрыть логин, показать приложение
+                loginView.style.display = 'none';
+                appView.style.display = 'flex';
+                userNickSpan.innerText = currentUser.nick;
+                userIdSpan.innerText = currentUser.id;
+                // Подключение к MQTT
+                connectMQTT();
+                // Рендер контактов
+                renderContacts();
+                // Сброс выбранного контакта
+                currentContactId = null;
+                chatHeader.innerText = 'Выберите контакт';
+                messagesArea.innerHTML = '';
+                messageInput.disabled = true;
+                sendBtn.disabled = true;
+                // Очистка ошибки
+                loginError.innerText = '';
+            }
+
+            function logout() {
+                disconnectMQTT();
+                currentUser = null;
+                currentContactId = null;
+                loginView.style.display = 'flex';
+                appView.style.display = 'none';
+                loginNick.value = '';
+                loginPassword.value = '';
+                loginError.innerText = '';
+            }
+
+            function addContact() {
+                if (!currentUser) return;
+                const id = prompt('Введите ID контакта:');
+                if (!id) return;
+                if (id === currentUser.id) {
+                    alert('Это ваш собственный ID');
+                    return;
+                }
+                let nick = prompt('Введите ник для этого контакта (необязательно):');
+                if (nick === null) nick = '';
+                if (!currentUser.contacts[id]) {
+                    currentUser.contacts[id] = { nick: nick || id, lastMessageTime: null };
+                    if (!currentUser.messages[id]) currentUser.messages[id] = [];
+                    saveUserData(currentUser);
+                    renderContacts();
+                } else {
+                    alert('Контакт уже существует');
+                }
+            }
+
+            // Отправка сообщения из формы
+            function handleSendMessage(e) {
+                e.preventDefault();
+                if (!currentContactId || !messageInput.value.trim()) return;
+                const text = messageInput.value.trim();
+                sendMessageTo(currentContactId, text);
+                messageInput.value = '';
+                renderMessages(currentContactId);
+            }
+
+            // Копирование ID в буфер
+            userIdSpan.addEventListener('click', () => {
+                navigator.clipboard.writeText(currentUser.id).then(() => {
+                    alert('ID скопирован');
+                }).catch(() => {
+                    prompt('Скопируйте вручную:', currentUser.id);
+                });
+            });
+
+            // Экранирование HTML
+            function escapeHtml(unsafe) {
+                return unsafe.replace(/[&<>"']/g, function(m) {
+                    if(m === '&') return '&amp;';
+                    if(m === '<') return '&lt;';
+                    if(m === '>') return '&gt;';
+                    if(m === '"') return '&quot;';
+                    if(m === "'") return '&#039;';
+                    return m;
+                });
+            }
+
+            // --- Обработчики событий ---
+            loginBtn.addEventListener('click', () => {
+                login(loginNick.value, loginPassword.value);
+            });
+
+            registerBtn.addEventListener('click', () => {
+                register(loginNick.value, loginPassword.value);
+            });
+
+            logoutBtn.addEventListener('click', logout);
+
+            addContactBtn.addEventListener('click', addContact);
+
+            messageForm.addEventListener('submit', handleSendMessage);
+
+            // Вход по Enter
+            loginPassword.addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') login(loginNick.value, loginPassword.value);
+            });
+
+            // При загрузке страницы проверяем, был ли уже залогинен (можно сохранять сессию, но для простоты нет)
+            // Можно раскомментировать, если нужно автоматически восстанавливать последнего пользователя
+            // const lastNick = localStorage.getItem('last_nick');
+            // if (lastNick) {
+            //     const user = loadUserData(lastNick);
+            //     if (user) {
+            //         currentUser = user;
+            //         startSession();
+            //     }
+            // }
+        })();
+    </script>
+</body>
+</html>
